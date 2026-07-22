@@ -3,9 +3,15 @@ use crate::{
     system::memory::online::GuestMemory,
 };
 
+use super::InstructionInfo;
+
 #[repr(C)]
 pub struct ExecutionCtx {
     pub instret_left: u64,
+    /// Optional per-instruction callback. Called with an InstructionInfo
+    /// containing the guest PC and a raw pointer to GuestMemory.
+    /// None = zero overhead.
+    pub on_instruction: Option<Box<dyn FnMut(InstructionInfo) + Send>>,
 }
 
 impl ExecutionCtx {
@@ -16,7 +22,13 @@ impl ExecutionCtx {
             } else {
                 u64::MAX
             },
+            on_instruction: None,
         }
+    }
+
+    pub fn with_hook(mut self, hook: Box<dyn FnMut(InstructionInfo) + Send>) -> Self {
+        self.on_instruction = Some(hook);
+        self
     }
 }
 
@@ -33,6 +45,13 @@ impl ExecutionCtxTrait for ExecutionCtx {
         } else {
             exec_state.ctx.instret_left -= 1;
             false
+        }
+    }
+
+    #[inline(always)]
+    fn on_instruction(&mut self, info: InstructionInfo) {
+        if let Some(hook) = &mut self.on_instruction {
+            hook(info);
         }
     }
 }

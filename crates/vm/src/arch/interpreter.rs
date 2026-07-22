@@ -310,6 +310,25 @@ where
         self.execute_from_state(vm_state, num_insns)
     }
 
+    /// Pure execution with a per-instruction profiling hook. The hook is
+    /// called once per executed guest instruction with an InstructionInfo
+    /// containing the guest PC and a raw pointer to GuestMemory.
+    pub fn execute_with_hook(
+        &self,
+        inputs: impl Into<Streams<F>>,
+        hook: Box<dyn FnMut(crate::arch::execution_mode::InstructionInfo) + Send>,
+    ) -> Result<VmState<F, GuestMemory>, ExecutionError> {
+        let vm_state =
+            VmState::initial(self.system_config, &self.init_memory, self.pc_start, inputs);
+        let ctx = ExecutionCtx::new(None).with_hook(hook);
+        let mut exec_state = VmExecState::new(vm_state, ctx);
+
+        run!("execute_e1", self, exec_state, ExecutionCtx);
+
+        check_termination(exec_state.exit_code)?;
+        Ok(exec_state.vm_state)
+    }
+
     /// Pure execution, without metering, from the given `VmState`. This function executes the
     /// program until either termination if `num_insns` is `None` or for exactly `num_insns`
     /// instructions if `num_insns` is `Some`.
@@ -546,6 +565,11 @@ unsafe fn execute_trampoline<F: PrimeField32, Ctx: ExecutionCtxTrait>(
         if let Some(inst) = fn_ptrs.get(pc_index) {
             // SAFETY: pre_compute assumed to live long enough
             unsafe { (inst.handler)(inst.pre_compute, exec_state) };
+            let mem_ptr = &exec_state.vm_state.memory as *const _;
+            exec_state.ctx.on_instruction(crate::arch::execution_mode::InstructionInfo {
+                pc,
+                memory: mem_ptr,
+            });
         } else {
             exec_state.exit_code = Err(ExecutionError::PcOutOfBounds(pc));
         }
